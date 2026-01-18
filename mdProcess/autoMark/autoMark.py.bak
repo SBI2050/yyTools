@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+"""
+为 Markdown 文件自动添加章节编号：
+    # → 1
+    ## → 1.1
+    ### → 1.1.1
+    #### → 1.1.1.1
+
+支持：
+  - 同级标题递增（1, 2, 3）
+  - 子级从 1 开始，重置
+  - 强制更新编号（忽略旧编号）
+  - 批量处理、备份、预览
+
+用法：
+    python auto_number_md.py input.md -o output.md
+    python auto_number_md.py docs/
+    python auto_number_md.py input.md --dry-run
+"""
+
+import re
+import argparse
+from pathlib import Path
+
+
+# =============================================
+# 核心：正则匹配文档中编号并修改（最多支持6级）
+# =============================================
+
+def auto_number_lines(lines: list) -> list:
+    level_count = [0] * 6  # 1~6 级标题计数器
+    new_lines = []
+    
+    for line in lines:
+        match = re.match(r'^(\#{1,6})\s+(.+)$', line.strip())
+        if not match:
+            new_lines.append(line)
+            continue
+
+        level = len(match.group(1))  # 当前层级：1~6
+        raw_title = match.group(2).strip()
+
+        # === 正确重置：从当前层级开始，子级（更高层级）全部重置为 0 ===
+        # 注意：只重置 level 及其以下的层级（即子级）
+        for i in range(level, 6):
+            level_count[i] = 0
+
+        # === 当前层级递增 ===
+        level_count[level - 1] += 1
+
+        # === 构建编号 ===
+        number_parts = [str(level_count[i]) for i in range(level)]
+        number_str = '.'.join(number_parts)
+
+        # === 清理标题中的旧编号 ===
+        clean_title = re.sub(r'^\d+(\.\d+)*\.?\s*', '', raw_title)
+
+        new_title = f"{number_str} {clean_title}"
+        new_line = f"{'#' * level} {new_title}\n"
+        new_lines.append(new_line)
+
+    return new_lines
+
+
+# ================================
+# 文件处理函数
+# ================================
+
+def process_file(input_path: Path, output_path: Path, backup: bool = False, overwrite: bool = True):
+    try:
+        with open(input_path, 'r', encoding='utf-8') as f:
+            lines = f.readlines()
+
+        new_lines = auto_number_lines(lines)
+
+        if backup and input_path.exists():
+            bak_path = input_path.with_suffix(input_path.suffix + '.bak')
+            with open(bak_path, 'w', encoding='utf-8') as f:
+                f.writelines(lines)
+            print(f"💾 已备份：{input_path} → {bak_path}")
+
+        if overwrite or not output_path.exists():
+            with open(output_path, 'w', encoding='utf-8') as f:
+                f.writelines(new_lines)
+            print(f"✅ 处理完成：{input_path.name}")
+        else:
+            print(f"⚠️  跳过：{output_path} 已存在（未覆盖）")
+
+    except Exception as e:
+        print(f"❌ 处理失败 {input_path}: {e}")
+
+
+def process_directory(root_dir: Path, dry_run: bool = False, backup: bool = False, overwrite: bool = True):
+    md_files = list(root_dir.rglob("*.md"))
+    if not md_files:
+        print(f"🔍 未找到任何 .md 文件：{root_dir}")
+        return
+
+    total_files = len(md_files)
+    processed_count = 0
+
+    for file_path in md_files:
+        if file_path.name in ["README.md", "LICENSE.md"]:
+            continue
+        if "_drafts/" in str(file_path) or ".git" in str(file_path):
+            continue
+
+        output_path = file_path if dry_run else file_path.with_suffix(".numbered.md")
+        if not dry_run:
+            output_path = file_path if overwrite else file_path.with_suffix(".numbered.md")
+
+        print(f"⏳ 正在处理：{file_path.relative_to(root_dir)}")
+
+        try:
+            with open(file_path, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+
+            new_lines = auto_number_lines(lines)
+
+            if dry_run:
+                print(f"📝 预览（{file_path.name}）:")
+                for line in new_lines[:10]:
+                    print(line.rstrip())
+                if len(new_lines) > 10:
+                    print("...（更多内容）")
+                print("-" * 50)
+            else:
+                if not overwrite:
+                    output_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(output_path, 'w', encoding='utf-8') as f:
+                        f.writelines(new_lines)
+                else:
+                    if backup:
+                        bak_path = file_path.with_suffix(file_path.suffix + '.bak')
+                        if not bak_path.exists():
+                            with open(bak_path, 'w', encoding='utf-8') as f:
+                                f.writelines(lines)
+                            print(f"💾 已备份：{file_path} → {bak_path}")
+                    with open(file_path, 'w', encoding='utf-8') as f:
+                        f.writelines(new_lines)
+
+                processed_count += 1
+
+        except Exception as e:
+            print(f"❌ 处理失败 {file_path}: {e}")
+
+    print(f"\n📊 总结：")
+    print(f"   扫描文件数：{total_files}")
+    print(f"   已处理文件：{processed_count}")
+    if dry_run:
+        print(f"   模式：预览（未写入）")
+    else:
+        print(f"   输出路径：{'覆盖原文件' if overwrite else '生成新文件'}")
+
+
+# ================================
+# 主函数
+# ================================
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="为 Markdown 文件自动添加章节编号，完全复现 CSS counter 行为",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+示例：
+  python auto_number_md.py docs/
+  python auto_number_md.py docs/ --dry-run
+  python auto_number_md.py docs/ --backup --overwrite
+"""
+    )
+
+    parser.add_argument("input", help="输入文件或目录路径")
+    parser.add_argument("--output", "-o", help="输出文件路径（可选）")
+    parser.add_argument("--dry-run", action="store_true", help="预览修改，不写入文件")
+    parser.add_argument("--backup", action="store_true", help="处理前备份原文件")
+    parser.add_argument("--overwrite", action="store_true", help="覆盖原文件（默认）")
+    parser.add_argument("--no-overwrite", action="store_false", dest="overwrite", help="不覆盖，生成新文件")
+
+    args = parser.parse_args()
+
+    input_path = Path(args.input).resolve()
+    output_path = Path(args.output) if args.output else None
+
+    if input_path.is_file():
+        if not output_path:
+            output_path = input_path if args.overwrite else input_path.with_suffix(".numbered.md")
+        process_file(input_path, output_path, backup=args.backup, overwrite=args.overwrite)
+    elif input_path.is_dir():
+        process_directory(
+            root_dir=input_path,
+            dry_run=args.dry_run,
+            backup=args.backup,
+            overwrite=args.overwrite
+        )
+    else:
+        print(f"❌ 输入路径无效：{args.input}")
+        parser.print_help()
+
+
+if __name__ == "__main__":
+    main()
